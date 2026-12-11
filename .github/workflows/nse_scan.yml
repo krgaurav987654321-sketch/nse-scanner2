@@ -1,0 +1,81 @@
+name: NSE scanner (cloud)
+
+on:
+  schedule:
+    - cron: "45 10 * * 1-5"      # 16:15 IST, Monday-Friday
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: nse-scanner
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      PYTHONUNBUFFERED: "1"
+      TZ: Asia/Kolkata
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install packages
+        run: pip install -r requirements_cloud.txt
+
+      - name: Restore candle cache (makes later runs fast)
+        uses: actions/cache@v4
+        with:
+          path: scanner_output/cache
+          key: candles-${{ github.run_id }}
+          restore-keys: candles-
+
+      - name: Breakout scan (all NSE EQ, Yahoo)
+        run: python nse_breakout_scanner.py scan --source yahoo
+        continue-on-error: true
+
+      - name: SMC scan (daily candles)
+        run: python nse_breakout_scanner.py smc --list ${{ vars.SMC_LIST || 'nifty200' }} --interval 1d --source yahoo
+        continue-on-error: true
+
+      - name: Order flow (5-minute candles of F&O stocks)
+        run: python nse_breakout_scanner.py flow --source yahoo
+        continue-on-error: true
+
+      - name: Build the web copy of the dashboard
+        run: python cloud_site.py
+
+      - name: Save results in the repo
+        run: |
+          git config user.name  "nse-scanner-bot"
+          git config user.email "nse-scanner-bot@users.noreply.github.com"
+          git add scanner_output README.md
+          git diff --cached --quiet || git commit -m "Scan results $(date +'%Y-%m-%d %H:%M IST')"
+          git pull --rebase --autostash || true
+          git push
+
+      - name: Upload the web copy (public repos only)
+        if: ${{ !github.event.repository.private }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  publish:
+    needs: scan
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
