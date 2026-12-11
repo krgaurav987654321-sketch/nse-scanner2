@@ -1,0 +1,12 @@
+# never upload your broker keys or daily logins
+broker_config.json
+scanner_output/tokens/
+scanner_output/cache/
+scanner_output/positions/
+order_block/
+condor_config.json
+condor_data/
+*.pkl
+*.log
+__pycache__/
+site/
