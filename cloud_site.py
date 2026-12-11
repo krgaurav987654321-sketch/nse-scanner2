@@ -1,5 +1,6 @@
 """
-cloud_site.py - builds a read-only web copy of the NSE Scanner dashboard from scanner_output/.
+cloud_site.py - builds a read-only web copy of the NSE Scanner dashboard from scanner_output/, and README.md
+(today's results as tables - shown on the repo's front page, also for a PRIVATE repo / in the GitHub phone app).
 
 Used by the GitHub Actions workflow (.github/workflows/nse_scan.yml) after the scans:
   python cloud_site.py            -> site/index.html + site/api/*.json  (open site/index.html through any web server)
@@ -45,7 +46,7 @@ def main():
     if fl.exists():
         try:
             d = json.loads(fl.read_text(encoding="utf-8"))
-            day = str(d.get("data_date") or d.get("date") or datetime.now(IST).date())[:10]
+            day = str(d.get("session") or d.get("data_date") or datetime.now(IST).date())[:10]
             (out_dir / "flow").mkdir(exist_ok=True)
             shutil.copyfile(fl, out_dir / "flow" / f"flow_{day}.json")
         except Exception as e:
@@ -100,6 +101,10 @@ def main():
     httpd.shutdown()
 
     stamp = datetime.now(IST).strftime("%d %b %Y, %H:%M IST")
+    try:
+        write_reports(out_dir, stamp)
+    except Exception as e:
+        print("report:", e)
     (SITE / "api" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     shim = SHIM.replace("__STAMP__", stamp)
     html = html.replace("<head>", "<head>" + shim, 1)
@@ -107,6 +112,98 @@ def main():
     (SITE / ".nojekyll").write_text("", encoding="utf-8")
     print(f"Web copy built: {len(dates)} breakout days, {len(files)} SMC scans, {n_chart} charts, "
           f"{len(manifest)} files -> {SITE}")
+
+
+# ---------------------------------------------------------------- README.md report (works in a PRIVATE repo:
+# GitHub shows README.md on the repo's front page, in the browser and in the GitHub phone app)
+def _f(v, nd=2):
+    try:
+        return f"{float(v):,.{nd}f}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _pct(v):
+    try:
+        v = float(v)
+        return f"{'+' if v > 0 else ''}{v:.2f}%"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def day_report(out_dir, day, stamp):
+    L = [f"# 📈 NSE Scanner · {day}", "", f"_Cloud run · updated {stamp} · Yahoo data · read-only_", ""]
+    f = out_dir / f"scan_{day}.json"
+    if f.exists():
+        d = json.loads(f.read_text(encoding="utf-8"))
+        rows, c = d.get("rows") or [], d.get("counts") or {}
+        L += [f"## Breakout scan · {len(rows)} setups",
+              f"{c.get('BREAKOUT', 0)} breakout · {c.get('RETEST', 0)} retest · {c.get('NEAR', 0)} near R · "
+              f"{d.get('scanned_liquid', '—')} liquid stocks of {d.get('universe', '—')}", ""]
+        if rows:
+            L += ["| Status | Symbol | Score | Close | Chg | R (High-1) | vs R | Vol× | Entry | Stop | Risk |",
+                  "|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|"]
+            for r in rows:
+                L.append(f"| {r.get('status')} | **{r.get('sym')}** | {r.get('score')} | {_f(r.get('close'))} | "
+                         f"{_pct(r.get('chg'))} | {_f(r.get('R'))} | {_pct(r.get('dist'))} | {r.get('vol_x', '—')} | "
+                         f"{_f(r.get('entry'))} | {_f(r.get('stop'))} | {r.get('risk_pct', '—')}% |")
+        L.append("")
+    smc = sorted(out_dir.glob(f"smc_{day}_*.json"))
+    for sf in smc:
+        d = json.loads(sf.read_text(encoding="utf-8"))
+        rows = d.get("rows") or []
+        L += [f"## SMC · {d.get('interval', '')} · {d.get('universe_name', '')} · {len(rows)} setups", ""]
+        if rows:
+            L += ["| Symbol | Setups | Close | Chg | Trend | Broke | Zone | Stop | Risk |",
+                  "|---|---|--:|--:|---|--:|--:|--:|--:|"]
+            for r in rows:
+                z = r.get("ob") if isinstance(r.get("ob"), dict) else r.get("fvg") if isinstance(r.get("fvg"), dict) else {}
+                zl, zh = z.get("low") or r.get("zone_low"), z.get("high")
+                zone = (_f(zl) + (f"–{_f(zh)}" if zh else "") + (" OB" if r.get("ob") else " FVG" if z else "")) if zl else "—"
+                L.append(f"| **{r.get('sym')}** | {', '.join(SMC_NAMES.get(x, x) for x in r.get('setups') or [])} | "
+                         f"{_f(r.get('close'))} | {_pct(r.get('chg'))} | {r.get('trend', '—')} | {_f(r.get('broke'))} | "
+                         f"{zone} | {_f(r.get('stop'))} | {r.get('risk_pct', '—')}% |")
+        L.append("")
+    ff = out_dir / "flow" / f"flow_{day}.json"
+    if ff.exists():
+        d = json.loads(ff.read_text(encoding="utf-8"))
+        L += [f"## Order flow · {d.get('asof', '')}",
+              f"Mood **{d.get('mood', '—')}/100 ({d.get('mood_tag', '')})** · {d.get('up', '—')} up / {d.get('down', '—')} down · "
+              f"net flow ₹{_f(d.get('net_flow'), 1)} cr", ""]
+        sec = d.get("sectors") or []
+        if sec:
+            L += ["| Sector | Chg | Flow (₹ cr) | Stocks |", "|---|--:|--:|--:|"]
+            L += [f"| {x.get('name')} | {_pct(x.get('chg'))} | {_f(x.get('flow'), 1)} | {x.get('n', '')} |" for x in sec]
+            L.append("")
+        st = sorted(d.get("stocks") or [], key=lambda x: -abs(x.get("flow") or 0))[:15]
+        if st:
+            L += ["| Stock | Sector | LTP | Chg | Flow (₹ cr) |", "|---|---|--:|--:|--:|"]
+            L += [f"| **{x.get('sym')}** | {x.get('sector', '')} | {_f(x.get('ltp'))} | {_pct(x.get('chg'))} | "
+                  f"{_f(x.get('flow'), 1)} |" for x in st]
+            L.append("")
+    return "\n".join(L)
+
+
+SMC_NAMES = {"choch_bull": "CHoCH ↑", "bos_bull": "BOS ↑", "ob_retest": "OB retest", "fvg_retest": "FVG retest",
+             "fvg_new": "New FVG", "choch_bear": "CHoCH ↓"}
+
+
+def write_reports(out_dir, stamp):
+    days = sorted({p.stem[5:] for p in out_dir.glob("scan_*.json")} |
+                  {p.stem[4:14] for p in out_dir.glob("smc_*.json")} |
+                  {p.stem[5:] for p in (out_dir / "flow").glob("flow_*.json")}, reverse=True)
+    if not days:
+        return
+    rep = out_dir / "reports"
+    rep.mkdir(exist_ok=True)
+    for i, day in enumerate(days):
+        f = rep / f"report_{day}.md"
+        if i < 3 or not f.exists():          # rebuild the newest days, keep older ones
+            f.write_text(day_report(out_dir, day, stamp), encoding="utf-8")
+    links = " · ".join(f"[{d}](scanner_output/reports/report_{d}.md)" for d in days[:60])
+    (ROOT / "README.md").write_text(day_report(out_dir, days[0], stamp) +
+                                    f"\n---\n### 📅 All saved days\n{links}\n\n"
+                                    "_Setup help: [README_CLOUD.md](README_CLOUD.md)_\n", encoding="utf-8")
 
 
 SHIM = r"""<script>
