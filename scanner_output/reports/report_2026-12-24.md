@@ -1,6 +1,6 @@
 # 📈 NSE Scanner · 2026-12-24
 
-_Cloud run · updated 24 Dec 2026, 23:01 IST · Yahoo data · read-only_
+_Cloud run · updated 25 Dec 2026, 22:57 IST · Yahoo data · read-only_
 
 ## Breakout scan · 23 setups
 2 breakout · 12 retest · 9 near R · 1471 liquid stocks of 2459
